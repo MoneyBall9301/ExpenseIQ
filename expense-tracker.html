@@ -1787,6 +1787,18 @@ function renderWeeklyBrief() {
 // ════════════════════════════════════════════
 //  DASHBOARD
 // ════════════════════════════════════════════
+function transactionDetails(title, rows) {
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = title;
+  details.append(summary);
+  for (const row of [...rows].sort((a,b) => b.date.localeCompare(a.date))) {
+    const line = document.createElement('p');
+    line.textContent = [fmtDate(row.date), row.desc || row.notes || row.type, INR(row.amt)].join(' | ');
+    details.append(line);
+  }
+  return details.outerHTML;
+}
 function renderDashboard() {
   // Ensure month always has a valid value (Android WebView may not accept programmatic .value)
   const _dashEl=document.getElementById('dash-month');
@@ -1802,7 +1814,8 @@ function renderDashboard() {
   // they will be captured as a cash outflow when the CC bill is paid next month.
   // This avoids double-counting: purchase ₹X in month A + CC payment ₹X in month B.
   // Spent = personal discretionary only — excludes commitments (logged or not), investments, CC payments, CC purchases
-  const spent=mExp.filter(e=>!EXCL_SPENT.includes(e.cat)&&e.txtype!=='credit_card'&&!e._commitId).reduce((s,e)=>s+e.amt,0);
+  const spendRows=mExp.filter(e=>!EXCL_SPENT.includes(e.cat)&&e.txtype!=='credit_card'&&!e._commitId);
+  const spent=spendRows.reduce((s,e)=>s+e.amt,0);
   const ccPurchases=mExp.filter(e=>!EXCL_SPENT.includes(e.cat)&&e.txtype==='credit_card').reduce((s,e)=>s+e.amt,0);
   const ccAmt=mExp.filter(e=>e.cat==='Credit Card Payments').reduce((s,e)=>s+e.amt,0);
   const investedExp=mExp.filter(e=>e.cat==='Investments / SIP').reduce((s,e)=>s+e.amt,0);
@@ -1810,7 +1823,7 @@ function renderDashboard() {
   const sipCommits=D.commitments.filter(c=>c.active&&c.isInvestment).reduce((s,c)=>s+c.amt,0);
   const invested=investedExp+sipCommits;
   const income=mSal.reduce((s,e)=>s+e.amt,0);
-  const spentTxns=mExp.filter(e=>!EXCL_SPENT.includes(e.cat)&&e.txtype!=='credit_card'&&!e._commitId).length;
+  const spentTxns=spendRows.length;
   const avoidable=mExp.filter(e=>e.avoid==='yes'&&!EXCL_SPENT.includes(e.cat)&&e.txtype!=='credit_card'&&!e._commitId).reduce((s,e)=>s+e.amt,0);
   // Splits received back this month — subtract from gross spent to get net spent
   const receivedBack=D.splits.filter(s=>s.received&&s.receivedDate&&s.receivedDate.startsWith(month)).reduce((s,x)=>s+x.amt,0);
@@ -1832,10 +1845,12 @@ function renderDashboard() {
     <div class="kpi" style="--kpi-color:var(--green)">
       <div class="k-label">💰 Income</div><div class="k-val">${INR(income)}</div>
       <div class="k-sub">${mSal.length} credit(s)</div>
+      ${transactionDetails("Income log",mSal)}
     </div>
     <div class="kpi" style="--kpi-color:var(--red)">
       <div class="k-label">💸 Spent</div><div class="k-val">${INR(netSpent)}</div>
       <div class="k-sub">${receivedBack>0?INR(spent)+' - '+INR(receivedBack)+' splits = net · ':''}${spentTxns} txns</div>
+      ${transactionDetails("Spend log",spendRows)}
     </div>
     ${(ccAmt>0||ccPurchases>0)?`<div class="kpi" style="--kpi-color:var(--blue)">
       <div class="k-label">💳 Credit Card</div>
@@ -4190,13 +4205,21 @@ function clearJSPatch() {
 }
 function exportAndOpenDrive() { exportCSV(); setTimeout(()=>window.open('https://drive.google.com','_blank'),500); }
 function _applyImport(imp) {
-  if(imp.expenses)    D.expenses=[...imp.expenses,...D.expenses];
-  if(imp.salary)      D.salary=[...imp.salary,...D.salary];
-  if(imp.reminders)   D.reminders=[...imp.reminders,...D.reminders];
-  if(imp.commitments) D.commitments=[...D.commitments,...imp.commitments];
-  if(imp.needWant)    D.needWant=[...D.needWant,...imp.needWant];
-  if(imp.splits)      D.splits=[...imp.splits,...D.splits];
-  if(imp.untracked)   D.untracked=[...imp.untracked,...D.untracked];
+  const merged = {};
+  for (const key of ['expenses','salary','reminders','commitments','needWant','splits','untracked','projects']) {
+    if (imp[key] == null) continue;
+    if (!Array.isArray(imp[key])) throw new Error('Expected a list for ' + key);
+    const existing = D[key] || [];
+    const ids = new Set(existing.map(row => row.id));
+    const fresh = imp[key].filter(row => {
+      if (row.id && ids.has(row.id)) return false;
+      if (row.id) ids.add(row.id);
+      return true;
+    });
+    merged[key] = ['commitments','needWant','projects'].includes(key)
+      ? [...existing, ...fresh] : [...fresh, ...existing];
+  }
+  Object.assign(D, merged);
   if(imp.settings && imp.settings.geminiKey && !D.settings.geminiKey) D.settings.geminiKey=imp.settings.geminiKey;
   save(); safeRun(renderDashboard,'renderDashboard'); toast('✅ Data imported!');
 }
